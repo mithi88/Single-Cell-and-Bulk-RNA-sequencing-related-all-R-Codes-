@@ -1,0 +1,127 @@
+# =====================================================
+# 📊 Differential Expression Analysis using limma
+# Dataset: GSE142025
+# Criteria: P < 0.1, |log2FC| > 0.5
+# =====================================================
+
+library(limma)
+library(dplyr)
+library(readr)
+library(ggplot2)
+
+# -----------------------------------------------------
+# 1️⃣ Set working directory and create output folder
+# -----------------------------------------------------
+setwd("D:/1. kidney Final Thesis/GSE131685_RAW/bulk 2/GSE142025_RAW")
+
+outdir <- "analysis_outputs"
+if (!dir.exists(outdir)) dir.create(outdir)
+
+# -----------------------------------------------------
+# 2️⃣ Load all expression files and merge by Symbol
+# -----------------------------------------------------
+files <- list.files(pattern = "*.txt.gz")
+
+expr_list <- lapply(files, function(f) {
+  df <- read_delim(f, delim = "\t", col_names = TRUE)
+  df <- df[, 1:2]                # Column1 = Symbol, Column2 = Expression
+  colnames(df) <- c("Symbol", f)
+  return(df)
+})
+
+expr <- Reduce(function(x, y) merge(x, y, by = "Symbol"), expr_list)
+
+cat("✅ Merged expression matrix with", nrow(expr), "genes and", ncol(expr) - 1, "samples\n")
+
+# -----------------------------------------------------
+# 3️⃣ Prepare expression matrix
+# -----------------------------------------------------
+gene_symbols <- expr$Symbol
+expr_matrix <- expr[, -1]
+expr_matrix <- as.data.frame(lapply(expr_matrix, as.numeric))
+rownames(expr_matrix) <- gene_symbols
+
+# -----------------------------------------------------
+# 4️⃣ Define sample metadata
+# -----------------------------------------------------
+sample_names <- colnames(expr_matrix)
+
+control_samples <- c(
+  "GSM4217808_N2A.txt.gz","GSM4217809_N3A.txt.gz",
+  "GSM4217810_N5B.txt.gz","GSM4217811_N6B.txt.gz",
+  "GSM4217812_N7B.txt.gz","GSM4217813_N8B.txt.gz",
+  "GSM4217814_N10B.txt.gz","GSM4217815_N12B.txt.gz",
+  "GSM4217816_N13B.txt.gz"
+)
+
+condition <- ifelse(sample_names %in% control_samples, "control", "disease")
+condition <- factor(condition, levels = c("control", "disease"))
+
+design <- model.matrix(~condition)
+colnames(design) <- c("Intercept", "disease_vs_control")
+
+# -----------------------------------------------------
+# 5️⃣ Skip extra log2 transformation (data already in log scale)
+# -----------------------------------------------------
+expr_log <- expr_matrix   # ✅ no extra log2() applied
+
+# -----------------------------------------------------
+# 6️⃣ Differential Expression using limma
+# -----------------------------------------------------
+fit <- lmFit(expr_log, design)
+fit <- eBayes(fit)
+deg <- topTable(fit, coef = "disease_vs_control", number = Inf, adjust.method = "BH")
+
+# -----------------------------------------------------
+# 7️⃣ Filter DEGs by thresholds (P < 0.1 & |log2FC| > 0.5)
+# -----------------------------------------------------
+deg_filtered <- deg %>%
+  filter(P.Value < 0.1 & abs(logFC) > 0.5) %>%
+  arrange(P.Value)
+
+# -----------------------------------------------------
+# 8️⃣ Save results
+# -----------------------------------------------------
+write.csv(deg,
+          file.path(outdir, "DEGs_GSE142025_limma_all_corrected.csv"),
+          row.names = TRUE)
+
+write.csv(deg_filtered,
+          file.path(outdir, "DEGs_GSE142025_limma_filtered_p0.05_log2FC1_corrected.csv"),
+          row.names = TRUE)
+
+cat("-----------------------------------------------------\n")
+cat("Total genes tested:", nrow(deg), "\n")
+cat("DEGs (P < 0.1 & |log2FC| > 0.5):", nrow(deg_filtered), "\n")
+cat("Upregulated:", sum(deg_filtered$logFC > 0), "\n")
+cat("Downregulated:", sum(deg_filtered$logFC < 0), "\n")
+cat("Results saved in:", outdir, "\n")
+cat("-----------------------------------------------------\n")
+
+# -----------------------------------------------------
+# 9️⃣ Volcano Plot (visualization)
+# -----------------------------------------------------
+deg$threshold <- "Not Sig"
+deg$threshold[deg$P.Value < 0.1 & abs(deg$logFC) > 0.5] <- "Significant"
+
+p <- ggplot(deg, aes(x = logFC, y = -log10(P.Value), color = threshold)) +
+  geom_point(alpha = 0.7, size = 1.5) +
+  scale_color_manual(values = c("grey", "red")) +
+  geom_vline(xintercept = c(-1, 1), linetype = "dashed", color = "black") +
+  geom_hline(yintercept = -log10(0.05), linetype = "dashed", color = "black") +
+  theme_minimal(base_size = 14) +
+  labs(title = "Volcano Plot (limma - GSE142025)",
+       subtitle = "Criteria: P < 0.05 & |log2FC| > 0.25",
+       x = "log2 Fold Change",
+       y = "-log10(P-value)")
+
+ggsave(filename = file.path(outdir, "Volcano_Plot_GSE142025_corrected.png"),
+       plot = p, width = 7, height = 6, dpi = 300)
+
+# -----------------------------------------------------
+# 🔎 Optional: Quick summary of thresholds
+# -----------------------------------------------------
+cat("\nThreshold comparison:\n")
+cat("P < 0.05 only:", sum(deg$P.Value < 0.05), "\n")
+cat("P < 0.1 & |log2FC| > 0.5:", sum(deg$P.Value < 0.1 & abs(deg$logFC) > 0.5), "\n")
+cat("P < 0.05 & |log2FC| > 1:", sum(deg$P.Value < 0.05 & abs(deg$logFC) > 1), "\n")

@@ -1,0 +1,119 @@
+# ============================================================
+# Compare and Visualize Shared DEGs Across 3 Datasets:
+# 1. scRNA-seq: ProximalTubule_DEGs.csv
+# 2. Bulk RNA-seq: DEGs_GSE142025_limma_filtered_p0.05_log2FC1_corrected.csv
+# 3. Bulk RNA-seq: DEGs_GSE154881_filtered_p0.05_log2FC1_genesymbol.csv
+# ============================================================
+
+rm(list = ls()); gc()
+
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(ggplot2)
+  library(VennDiagram)
+})
+
+# ------------------------------------------------------------
+# Step 1: Define directories
+# ------------------------------------------------------------
+base_dir <- "D:/1. kidney Final Thesis/GSE131685_RAW/CommonWithLog"
+output_dir <- file.path(base_dir, "output")
+
+if (!dir.exists(output_dir)) dir.create(output_dir)
+
+# ------------------------------------------------------------
+# Step 2: Read DEG files
+# ------------------------------------------------------------
+deg1 <- read.csv(file.path(base_dir, "ProximalTubule_DEGs.csv"), stringsAsFactors = FALSE)
+deg2 <- read.csv(file.path(base_dir, "DEGs_GSE142025_limma_filtered_p0.05_log2FC1_corrected.csv"), stringsAsFactors = FALSE)
+deg3 <- read.csv(file.path(base_dir, "DEGs_GSE154881_filtered_p0.05_log2FC1_genesymbol.csv"), stringsAsFactors = FALSE)
+
+# Helper function to extract gene column automatically
+get_gene_col <- function(df) {
+  gene_cols <- grep("gene|symbol|Gene|SYMBOL|GeneSymbol", names(df), value = TRUE)
+  if (length(gene_cols) == 0) stop("No gene column found in one of the files.")
+  unique(df[[gene_cols[1]]])
+}
+
+genes1 <- get_gene_col(deg1)
+genes2 <- get_gene_col(deg2)
+genes3 <- get_gene_col(deg3)
+
+# ------------------------------------------------------------
+# Step 3: Identify common DEGs
+# ------------------------------------------------------------
+common_12 <- intersect(genes1, genes2)
+common_13 <- intersect(genes1, genes3)
+common_23 <- intersect(genes2, genes3)
+common_all3 <- Reduce(intersect, list(genes1, genes2, genes3))
+
+# ------------------------------------------------------------
+# Step 4: Save results
+# ------------------------------------------------------------
+write.csv(data.frame(Gene = common_12), file.path(output_dir, "Common_DEGs_scRNAseq_and_GSE142025.csv"), row.names = FALSE)
+write.csv(data.frame(Gene = common_13), file.path(output_dir, "Common_DEGs_scRNAseq_and_GSE154881.csv"), row.names = FALSE)
+write.csv(data.frame(Gene = common_23), file.path(output_dir, "Common_DEGs_GSE142025_and_GSE154881.csv"), row.names = FALSE)
+write.csv(data.frame(Gene = common_all3), file.path(output_dir, "Common_DEGs_All3.csv"), row.names = FALSE)
+
+# ------------------------------------------------------------
+# Step 5: Summary print
+# ------------------------------------------------------------
+cat("✅ DEG Comparison Completed!\n")
+cat("Common (scRNA + GSE142025):", length(common_12), "\n")
+cat("Common (scRNA + GSE154881):", length(common_13), "\n")
+cat("Common (GSE142025 + GSE154881):", length(common_23), "\n")
+cat("Common Across All 3:", length(common_all3), "\n")
+cat("Results saved in:", output_dir, "\n")
+
+# ------------------------------------------------------------
+# Step 6: Visualization
+# ------------------------------------------------------------
+# Bar Plot of DEG Counts
+counts <- data.frame(
+  Comparison = c("scRNA+GSE142025", "scRNA+GSE154881", "GSE142025+GSE154881", "All 3 Datasets"),
+  Common_Genes = c(length(common_12), length(common_13), length(common_23), length(common_all3))
+)
+
+p1 <- ggplot(counts, aes(x = Comparison, y = Common_Genes, fill = Comparison)) +
+  geom_bar(stat = "identity", width = 0.6) +
+  theme_minimal(base_size = 14) +
+  theme(axis.text.x = element_text(angle = 20, hjust = 1)) +
+  labs(title = "Common DEGs Across Datasets", y = "Number of Common Genes", x = "") +
+  scale_fill_brewer(palette = "Set2")
+
+ggsave(file.path(output_dir, "Common_DEGs_BarPlot.png"), p1, width = 8, height = 5)
+
+# ------------------------------------------------------------
+# Pie Chart
+p2 <- ggplot(counts, aes(x = "", y = Common_Genes, fill = Comparison)) +
+  geom_bar(width = 1, stat = "identity") +
+  coord_polar("y", start = 0) +
+  theme_void(base_size = 14) +
+  labs(title = "Proportion of Common DEGs") +
+  scale_fill_brewer(palette = "Set3")
+
+ggsave(file.path(output_dir, "Common_DEGs_PieChart.png"), p2, width = 6, height = 6)
+
+# ------------------------------------------------------------
+# Venn Diagram (3-way overlap)
+venn_file <- file.path(output_dir, "Common_DEGs_VennDiagram.png")
+venn.plot <- draw.triple.venn(
+  area1 = length(genes1),
+  area2 = length(genes2),
+  area3 = length(genes3),
+  n12 = length(common_12),
+  n23 = length(common_23),
+  n13 = length(common_13),
+  n123 = length(common_all3),
+  category = c("scRNA-seq (ProxTubule)", "Bulk GSE142025", "Bulk GSE154881"),
+  fill = c("#66C2A5", "#FC8D62", "#8DA0CB"),
+  cat.cex = 1.2,
+  cex = 1.2,
+  euler.d = FALSE,
+  scaled = FALSE
+)
+png(venn_file, width = 1200, height = 900)
+grid.draw(venn.plot)
+dev.off()
+
+cat("📊 Plots saved successfully in:", output_dir, "\n")

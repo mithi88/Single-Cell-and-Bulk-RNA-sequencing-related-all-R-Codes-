@@ -1,0 +1,208 @@
+# ============================================================
+# 📊 GSE154881: Diabetic Nephropathy vs Healthy (RNA-seq FPKM)
+# ============================================================
+
+library(limma)
+library(dplyr)
+library(readr)
+library(biomaRt)
+library(stringr)
+library(ggplot2)
+
+# ============================================================
+# 1️⃣ Set working directory & output folder
+# ============================================================
+setwd("D:/1. kidney Final Thesis/GSE131685_RAW/bulk 2/GSE154881_RAW")
+
+outdir <- "analysis_outputs"
+if (!dir.exists(outdir)) dir.create(outdir)
+
+# ============================================================
+# 2️⃣ List expression files
+# ============================================================
+files <- list.files(pattern = "*.txt.gz")
+
+# ============================================================
+# 3️⃣ Read expression files
+# ============================================================
+expr_list <- lapply(files, function(f) {
+  df <- read_delim(
+    f,
+    delim = "\t",
+    col_names = TRUE,
+    col_types = cols(
+      EnsembleID = col_character(),
+      FPKM = col_double()
+    )
+  )
+  df <- df[, 1:2]
+  colnames(df) <- c("EnsemblID", f)
+  df
+})
+
+# ============================================================
+# 4️⃣ Merge all samples by EnsemblID
+# ============================================================
+expr <- Reduce(function(x, y) merge(x, y, by = "EnsemblID", all = TRUE), expr_list)
+
+# ============================================================
+# 5️⃣ Clean Ensembl IDs (remove version numbers)
+# ============================================================
+expr$EnsemblID_clean <- sub("\\..*", "", expr$EnsemblID)
+
+# ============================================================
+# 6️⃣ Handle duplicate Ensembl IDs (average duplicates)
+# ============================================================
+expr_clean <- expr %>%
+  group_by(EnsemblID_clean) %>%
+  summarise(across(where(is.numeric), mean, na.rm = TRUE))
+
+expr_matrix <- as.data.frame(expr_clean[, -1])
+rownames(expr_matrix) <- expr_clean$EnsemblID_clean
+
+# ============================================================
+# 7️⃣ Define sample metadata
+# ============================================================
+sample_names <- colnames(expr_matrix)
+
+healthy <- c(
+  "GSM4681806_HV_1.txt.gz", "GSM4681807_HV_2.txt.gz",
+  "GSM4681808_HV_3.txt.gz", "GSM4681809_HV_4.txt.gz",
+  "GSM4681810_HV_5.txt.gz"
+)
+
+dn <- c(
+  "GSM4681816_DN_1.txt.gz", "GSM4681817_DN_2.txt.gz",
+  "GSM4681818_DN_3.txt.gz", "GSM4681819_DN_4.txt.gz",
+  "GSM4681820_DN_5.txt.gz"
+)
+
+condition <- ifelse(sample_names %in% dn, "DN",
+                    ifelse(sample_names %in% healthy, "Healthy", NA))
+
+keep <- !is.na(condition)
+expr_matrix <- expr_matrix[, keep]
+condition <- factor(condition[keep], levels = c("Healthy", "DN"))
+
+# ============================================================
+# 8️⃣ Design matrix
+# ============================================================
+design <- model.matrix(~ condition)
+colnames(design) <- c("Intercept", "DN_vs_Healthy")
+
+# ============================================================
+# 9️⃣ Log2 transform (FPKM values, not logged yet)
+# ============================================================
+expr_log <- log2(expr_matrix + 1)
+
+# ============================================================
+# 🔟 Differential Expression (limma)
+# ============================================================
+fit <- lmFit(expr_log, design)
+fit <- eBayes(fit)
+
+deg <- topTable(
+  fit,
+  coef = "DN_vs_Healthy",
+  number = Inf,
+  adjust.method = "BH"
+)
+
+deg$EnsemblID <- rownames(deg)
+
+# ============================================================
+# 11️⃣ Ensembl → Gene Symbol mapping via biomaRt
+# ============================================================
+tryCatch({
+  ensembl <- useEnsembl("genes", dataset = "hsapiens_gene_ensembl")
+}, error = function(e) {
+  cat("Trying alternative Ensembl mirror...\n")
+  ensembl <- useEnsembl("genes", dataset = "hsapiens_gene_ensembl", mirror = "useast")
+})
+
+gene_map <- getBM(
+  attributes = c("ensembl_gene_id", "hgnc_symbol", "external_gene_name"),
+  filters = "ensembl_gene_id",
+  values = deg$EnsemblID,
+  mart = ensembl
+)
+
+cat("Gene mapping retrieved:", nrow(gene_map), "rows\n")
+
+deg <- merge(
+  deg,
+  gene_map,
+  by.x = "EnsemblID",
+  by.y = "ensembl_gene_id",
+  all.x = TRUE
+)
+
+deg$gene_symbol <- ifelse(
+  !is.na(deg$hgnc_symbol) & deg$hgnc_symbol != "",
+  deg$hgnc_symbol,
+  ifelse(
+    !is.na(deg$external_gene_name) & deg$external_gene_name != "",
+    deg$external_gene_name,
+    deg$EnsemblID
+  )
+)
+
+deg <- deg[, c("gene_symbol", "EnsemblID", "logFC", "AveExpr", "t", "P.Value", "adj.P.Val", "B")]
+
+# ============================================================
+# 12️⃣ DEG filtering: strict (P < 0.1 & |log2FC| > 0.5)
+# ============================================================
+deg_filtered <- deg %>%
+  filter(P.Value < 0.1 & abs(logFC) > 0.5) %>%
+  arrange(P.Value)
+
+# ============================================================
+# 13️⃣ Save outputs
+# ============================================================
+write.csv(deg,
+          file.path(outdir, "DEGs_GSE154881_all_genesymbol.csv"),
+          row.names = FALSE)
+
+write.csv(deg_filtered,
+          file.path(outdir, "DEGs_GSE154881_filtered_p0.05_log2FC1_genesymbol.csv"),
+          row.names = FALSE)
+
+# ============================================================
+# 14️⃣ Diagnostic summary
+# ============================================================
+cat("-----------------------------------------------------\n")
+cat("Total genes tested:", nrow(deg), "\n")
+cat("DEGs (P < 0.1 & |log2FC| > 0.5):", nrow(deg_filtered), "\n")
+cat("Upregulated:", sum(deg_filtered$logFC > 0), "\n")
+cat("Downregulated:", sum(deg_filtered$logFC < 0), "\n")
+cat("Results saved in:", outdir, "\n")
+cat("-----------------------------------------------------\n")
+
+# ============================================================
+# 15️⃣ Volcano Plot
+# ============================================================
+deg$threshold <- "Not Sig"
+deg$threshold[deg$P.Value < 0.1 & abs(deg$logFC) > 0.5] <- "Significant"
+
+p <- ggplot(deg, aes(x = logFC, y = -log10(P.Value), color = threshold)) +
+  geom_point(alpha = 0.7, size = 1.5) +
+  scale_color_manual(values = c("grey", "red")) +
+  geom_vline(xintercept = c(-1, 1), linetype = "dashed", color = "black") +
+  geom_hline(yintercept = -log10(0.05), linetype = "dashed", color = "black") +
+  theme_minimal(base_size = 14) +
+  labs(title = "Volcano Plot (limma - GSE154881: DN vs Healthy)",
+       subtitle = "Criteria: P < 0.05 & |log2FC| > 0.25",
+       x = "log2 Fold Change",
+       y = "-log10(P-value)")
+
+ggsave(filename = file.path(outdir, "Volcano_Plot_GSE154881_p0.05_log2FC1.png"),
+       plot = p, width = 7, height = 6, dpi = 300)
+
+# ============================================================
+# ✅ Threshold Comparison (optional)
+# ============================================================
+cat("\nThreshold comparison:\n")
+cat("P < 0.05 only:", sum(deg$P.Value < 0.05), "\n")
+cat("P < 0.1 & |log2FC| > 0.5:", sum(deg$P.Value < 0.1 & abs(deg$logFC) > 0.5), "\n")
+cat("P < 0.05 & |log2FC| > 1:", sum(deg$P.Value < 0.05 & abs(deg$logFC) > 1), "\n")
+cat("-----------------------------------------------------\n")
